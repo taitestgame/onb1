@@ -1,12 +1,21 @@
 (() => {
   const DATA = window.STUDY_DATA;
   const LETTERS = ["A", "B", "C", "D"];
+  const TRUE_FALSE_OPTIONS = ["True (T)", "False (F)"];
+  const PASSAGE_BLANK = /\((\d+)\)_+/g;
+  const SLOW_AUDIO_RATE = 0.85;
+  const TRANSCRIPT_PDF = "https://www.compasspub.com/userfiles/downloads/Building_Skills_for_the_TOEFL_iBT__Listening_Transcripts.pdf";
+  const TRANSCRIPT_AUDIO = "https://contents.compasspub.com/mp3/Building_Listening.zip";
+  const PDF_JS = "https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/";
+  const transcriptPreviews = new Map();
+  let transcriptDocument;
 
   const state = {
     tab: "b1",
     b1Type: "all",       // 'all' | 'grammar' | 'vocab'
     b1Ctx: "all",
     b6Filter: "all",     // 'all' | 't4' | 'mcq' | 'fill' | 'tf'
+    b6AudioRate: 1,
     b1Order: DATA.b1.map((_, i) => i),
     b2Order: DATA.b2.map((_, i) => i),
     mcqAnswers: {},      // key -> chosen index
@@ -58,7 +67,6 @@
   function updateGlobalStats() {
     let done = 0, correct = 0, wrong = 0;
 
-    // Count MCQs (b1, b2, b3, b4)
     const countMcq = (prefix, list) => {
       list.forEach((item) => {
         const key = `${prefix}_${item.id}`;
@@ -88,14 +96,7 @@
         }
       });
     } else if (state.tab === "b6") {
-      DATA.b6.tf.forEach((item) => {
-        const g = state.textGraded[`b6_tf_${item.id}`];
-        if (g && !g.warn) {
-          done++;
-          if (g.ok) correct++;
-          else wrong++;
-        }
-      });
+      countMcq("b6_tf", DATA.b6.tf);
       DATA.b6.blanks.forEach((item) => {
         const g = state.textGraded[`b6_bl_${item.id}`];
         if (g && !g.warn) {
@@ -115,16 +116,7 @@
           }
         });
       });
-      DATA.b6.tfGroups.forEach((grp) => {
-        grp.items.forEach((item) => {
-          const g = state.textGraded[`b6_${grp.id}_${item.id}`];
-          if (g && !g.warn) {
-            done++;
-            if (g.ok) correct++;
-            else wrong++;
-          }
-        });
-      });
+      DATA.b6.tfGroups.forEach((grp) => countMcq(`b6_${grp.id}`, grp.items));
     }
 
     document.getElementById("stat-done").textContent = done;
@@ -266,6 +258,32 @@
     contentEl.innerHTML = toolbar + listHtml;
   }
 
+  function renderPassageParagraph(text) {
+    const paragraph = escapeHtml(text).replace(PASSAGE_BLANK, '<span class="cloze-blank">($1)</span>');
+    return `<p>${paragraph}</p>`;
+  }
+
+  function renderText4Transcript(answersByBlank) {
+    return DATA.b6.transcript.map(({ speaker, text }) => {
+      const passage = answersByBlank
+        ? text.replace(PASSAGE_BLANK, (blank, id) => answersByBlank.get(Number(id)) ?? blank)
+        : text;
+      return `<h3>${escapeHtml(speaker)}</h3>${renderPassageParagraph(passage)}`;
+    }).join("");
+  }
+
+  function renderReadingSplit(key, title, passageHtml, questionsHtml) {
+    return `
+      <div class="reading-split">
+        <article class="passage-card reading-pane" data-passage-key="${key}">
+          <h2 class="passage-title">${escapeHtml(title)}</h2>
+          <div class="passage-text" lang="en">${passageHtml}</div>
+        </article>
+        <div class="questions-pane">${questionsHtml}</div>
+      </div>
+    `;
+  }
+
   function renderB3() {
     const toolbar = `
       <div class="toolbar">
@@ -295,16 +313,9 @@
           })
           .join("");
 
-        return `
-          <div class="reading-split">
-            <div class="passage-card reading-pane">
-              <h2 class="passage-title">${escapeHtml(p.title)}</h2>
-              <img class="passage-img" src="${p.img}" alt="${escapeHtml(p.title)}">
-              <p class="passage-hint">Bấm vào ảnh để phóng to khi đọc trên điện thoại.</p>
-            </div>
-            <div class="questions-pane">${qs}</div>
-          </div>
-        `;
+        const intro = p.intro ? `<p><em>${escapeHtml(p.intro)}</em></p>` : "";
+        const passage = intro + p.paragraphs.map(renderPassageParagraph).join("");
+        return renderReadingSplit(`b3_${p.id}`, p.title, passage, qs);
       })
       .join("");
 
@@ -340,31 +351,24 @@
           })
           .join("");
 
-        return `
-          <div class="reading-split">
-            <div class="passage-card reading-pane">
-              <h2 class="passage-title">${escapeHtml(p.title)}</h2>
-              <img class="passage-img" src="${p.img}" alt="${escapeHtml(p.title)}">
-              <p class="passage-hint">Bấm vào ảnh để phóng to khi đọc trên điện thoại.</p>
-            </div>
-            <div class="questions-pane">${qs}</div>
-          </div>
-        `;
+        const passage = p.paragraphs.map(renderPassageParagraph).join("");
+        return renderReadingSplit(`b4_${p.id}`, p.title, passage, qs);
       })
       .join("");
 
     contentEl.innerHTML = toolbar + blocks;
   }
 
-  function renderFeedback(g, canonicalAnswer) {
+  function renderFeedback(g, canonicalAnswer, note = "") {
     if (!g) return "";
     if (g.warn) {
       return `<div class="feedback warn">${escapeHtml(g.warn)}</div>`;
     }
+    const details = note ? ` — ${escapeHtml(note)}` : "";
     if (g.ok) {
-      return `<div class="feedback ok"><strong>Chính xác!</strong> Đáp án: ${escapeHtml(canonicalAnswer)}</div>`;
+      return `<div class="feedback ok"><strong>Chính xác!</strong> Đáp án: ${escapeHtml(canonicalAnswer)}${details}</div>`;
     }
-    return `<div class="feedback err"><strong>Chưa đúng.</strong> Đáp án đúng: <strong>${escapeHtml(canonicalAnswer)}</strong></div>`;
+    return `<div class="feedback err"><strong>Chưa đúng.</strong> Đáp án đúng: <strong>${escapeHtml(canonicalAnswer)}</strong>${details}</div>`;
   }
 
   function renderB5() {
@@ -415,8 +419,78 @@
     contentEl.innerHTML = toolbar + listHtml;
   }
 
+  function renderTrueFalseQuestion(key, item) {
+    const chosen = state.mcqAnswers[key];
+    const grade = chosen === undefined ? null : { ok: chosen === item.ans };
+    return `
+      <div class="card">
+        <div class="q-head">
+          <div class="q-title">Câu ${item.id}. ${escapeHtml(item.statement)}</div>
+        </div>
+        ${renderMcqOptions(key, TRUE_FALSE_OPTIONS, item.ans)}
+        ${renderFeedback(grade, TRUE_FALSE_OPTIONS[item.ans], item.note)}
+      </div>
+    `;
+  }
+
+  function renderOriginalTranscript({ id, transcript }) {
+    return `
+      <div data-transcript-preview="${id}">
+        <p lang="vi" role="status">Đang tải lời thoại gốc…</p>
+      </div>
+      <p lang="vi">
+        <a href="${TRANSCRIPT_PDF}#page=${transcript.page}" target="_blank" rel="noopener noreferrer">Mở lời thoại gốc (PDF)</a>
+        · <span lang="en">${escapeHtml(transcript.section)}</span>
+      </p>
+    `;
+  }
+
+  async function drawTranscript({ page, left, top, width, height, section }) {
+    transcriptDocument ??= import(`${PDF_JS}pdf.min.mjs`).then((pdfjs) => {
+      pdfjs.GlobalWorkerOptions.workerSrc = `${PDF_JS}pdf.worker.min.mjs`;
+      return pdfjs.getDocument({ url: TRANSCRIPT_PDF }).promise;
+    }).catch((error) => {
+      transcriptDocument = undefined;
+      throw error;
+    });
+
+    const pdf = await transcriptDocument;
+    const sourcePage = await pdf.getPage(page);
+    const scale = 3;
+    const canvas = document.createElement("canvas");
+    canvas.width = width * scale;
+    canvas.height = height * scale;
+    canvas.className = "transcript-page";
+    canvas.setAttribute("role", "img");
+    canvas.setAttribute("aria-label", `Lời thoại gốc · ${section}`);
+    await sourcePage.render({
+      canvas,
+      viewport: sourcePage.getViewport({ scale }),
+      transform: [1, 0, 0, 1, -left * scale, -top * scale]
+    }).promise;
+    return canvas;
+  }
+
+  async function loadOriginalTranscript(group, preview) {
+    if (!transcriptPreviews.has(group.id)) {
+      transcriptPreviews.set(group.id, drawTranscript(group.transcript).catch((error) => {
+        transcriptPreviews.delete(group.id);
+        throw error;
+      }));
+    }
+    try {
+      const canvas = await transcriptPreviews.get(group.id);
+      if (preview.isConnected) preview.replaceChildren(canvas);
+    } catch {
+      preview.querySelector("[role=status]").textContent = "Chưa tải được bản xem trước. Mở PDF gốc để đọc lời thoại.";
+    }
+  }
+
   function renderB6() {
     const f = state.b6Filter;
+    const audio = contentEl.querySelector("#b6-text4-audio");
+    const slowAudio = state.b6AudioRate === SLOW_AUDIO_RATE;
+    const hasTextQuestions = getActiveB6TextKeys().length > 0;
     const toolbar = `
       <div class="toolbar">
         <div class="toolbar-group">
@@ -427,7 +501,7 @@
           <button class="btn ${f === "tf" ? "active" : ""}" data-b6-filter="tf">TEXT 52–55 · T/F (20)</button>
         </div>
         <div class="toolbar-group">
-          <button class="btn primary" id="b6-check-all">Chấm tất cả đã điền</button>
+          ${hasTextQuestions ? '<button class="btn primary" id="b6-check-all">Chấm tất cả đã điền</button>' : ""}
           <button class="btn" id="b6-reset">Làm lại</button>
         </div>
       </div>
@@ -437,30 +511,7 @@
 
     if (f === "all" || f === "t4") {
       const tfHtml = DATA.b6.tf
-        .map((item) => {
-          const key = `b6_tf_${item.id}`;
-          const val = state.textInputs[key] || "";
-          const g = state.textGraded[key];
-          const cls = g && !g.warn ? (g.ok ? "ok" : "err") : "";
-          let fb = "";
-          if (g) {
-            if (g.warn) fb = `<div class="feedback warn">${escapeHtml(g.warn)}</div>`;
-            else if (g.ok) fb = `<div class="feedback ok"><strong>Chính xác!</strong> Đáp án: <strong>${item.ans}</strong> — ${escapeHtml(item.note)}</div>`;
-            else fb = `<div class="feedback err"><strong>Chưa đúng.</strong> Đáp án đúng: <strong>${item.ans}</strong> — ${escapeHtml(item.note)}</div>`;
-          }
-          return `
-            <div class="card">
-              <div class="q-head">
-                <div class="q-title">Câu ${item.id}. ${escapeHtml(item.statement)}</div>
-              </div>
-              <div class="input-row">
-                <input type="text" class="text-input tf-input ${cls}" data-input-key="${key}" maxlength="5" placeholder="T / F" value="${escapeHtml(val)}">
-                <button class="btn primary" data-grade-key="${key}">Chấm</button>
-              </div>
-              ${fb}
-            </div>
-          `;
-        })
+        .map((item) => renderTrueFalseQuestion(`b6_tf_${item.id}`, item))
         .join("");
 
       const blanksHtml = DATA.b6.blanks
@@ -484,22 +535,22 @@
         })
         .join("");
 
+      const answersByBlank = new Map(DATA.b6.blanks.map(({ id, answers }) => [id, answers[0]]));
+      const fullTranscript = renderText4Transcript(answersByBlank);
+      const clozeTranscript = renderText4Transcript();
+
       html += `
         <div class="audio-box">
-          <strong>TEXT 4 · Audio bài nghe (đã lọc nhiễu)</strong>
-          <audio controls preload="metadata" src="${DATA.b6.audioSrc}"></audio>
+          <div class="audio-heading">
+            <strong>TEXT 4 · Russell &amp; Audrey</strong>
+            <button type="button" class="btn ${slowAudio ? "active" : ""}" id="b6-audio-slow" aria-pressed="${slowAudio}">Nghe chậm · 0,85×</button>
+          </div>
+          <audio id="b6-text4-audio" controls preload="metadata" src="${DATA.b6.audioSrc}"></audio>
         </div>
         <div class="section-heading"><strong>TEXT 4 · Phần A: True (T) or False (F) — 10 câu</strong></div>
-        ${tfHtml}
+        ${renderReadingSplit("b6_t4_tf", "Lời thoại đầy đủ (Russell & Audrey)", fullTranscript, tfHtml)}
         <div class="section-heading"><strong>TEXT 4 · Phần B: Điền từ còn thiếu — 10 chỗ trống</strong></div>
-        <div class="reading-split">
-          <div class="passage-card reading-pane">
-            <h2 class="passage-title">Đoạn văn điền từ (Russell & Audrey)</h2>
-            <img class="passage-img" src="${DATA.b6.passageImg}" alt="Bài 6 TEXT 4 đoạn văn điền từ">
-            <p class="passage-hint">Bấm vào ảnh để phóng to.</p>
-          </div>
-          <div class="questions-pane">${blanksHtml}</div>
-        </div>
+        ${renderReadingSplit("b6_t4", "Đoạn văn điền từ (Russell & Audrey)", clozeTranscript, blanksHtml)}
       `;
     }
 
@@ -518,16 +569,8 @@
               `;
             })
             .join("");
-          return `
-            <div class="reading-split">
-              <div class="passage-card reading-pane">
-                <h2 class="passage-title">${escapeHtml(t.title)}</h2>
-                <img class="passage-img" src="${t.img}" alt="${escapeHtml(t.title)}">
-                <p class="passage-hint">Bấm vào ảnh để phóng to.</p>
-              </div>
-              <div class="questions-pane">${qs}</div>
-            </div>
-          `;
+          const passage = t.paragraphs.map(renderPassageParagraph).join("");
+          return renderReadingSplit(`b6_${t.id}`, t.title, passage, qs);
         })
         .join("");
     }
@@ -556,55 +599,44 @@
               `;
             })
             .join("");
-          return `
-            <div class="reading-split">
-              <div class="passage-card reading-pane">
-                <h2 class="passage-title">${escapeHtml(t.title)}</h2>
-                <img class="passage-img" src="${t.img}" alt="${escapeHtml(t.title)}">
-                <p class="passage-hint">Bấm vào ảnh để phóng to.</p>
-              </div>
-              <div class="questions-pane">${qs}</div>
-            </div>
-          `;
+          const passage = t.paragraphs.map(renderPassageParagraph).join("");
+          return renderReadingSplit(`b6_${t.id}`, t.title, passage, qs);
         })
         .join("");
     }
 
     if (f === "all" || f === "tf") {
-      html += `<div class="section-heading"><strong>TEXT 52–55 · True (T) or False (F) — 20 câu</strong></div>`;
+      html += `
+        <div class="section-heading">
+          <strong>TEXT 52–55 · True (T) or False (F) — 20 câu</strong>
+          <a href="${TRANSCRIPT_AUDIO}">Tải gói MP3 của Compass (ZIP, 121 MB)</a>
+        </div>
+      `;
       html += DATA.b6.tfGroups
         .map((grp) => {
           const rows = grp.items
-            .map((item) => {
-              const key = `b6_${grp.id}_${item.id}`;
-              const val = state.textInputs[key] || "";
-              const g = state.textGraded[key];
-              const cls = g && !g.warn ? (g.ok ? "ok" : "err") : "";
-              return `
-                <div class="card">
-                  <div class="q-head">
-                    <div class="q-title">Câu ${item.id}. ${escapeHtml(item.statement)}</div>
-                  </div>
-                  <div class="input-row">
-                    <input type="text" class="text-input tf-input ${cls}" data-input-key="${key}" maxlength="5" placeholder="T / F" value="${escapeHtml(val)}">
-                    <button class="btn primary" data-grade-key="${key}">Chấm</button>
-                  </div>
-                  ${renderFeedback(g, item.ans)}
-                </div>
-              `;
-            })
+            .map((item) => renderTrueFalseQuestion(`b6_${grp.id}_${item.id}`, item))
             .join("");
-          return `
-            <div class="passage-card">
-              <h2 class="passage-title">${escapeHtml(grp.title)}</h2>
-            </div>
-            ${rows}
-          `;
+          const transcript = renderOriginalTranscript(grp);
+          return renderReadingSplit(`b6_${grp.id}`, grp.title, transcript, rows);
         })
         .join("");
     }
 
     contentEl.innerHTML = html;
+    const nextAudio = contentEl.querySelector("#b6-text4-audio");
+    if (audio && nextAudio) {
+      nextAudio.replaceWith(audio);
+    } else if (nextAudio) {
+      nextAudio.defaultPlaybackRate = state.b6AudioRate;
+      nextAudio.playbackRate = state.b6AudioRate;
+    }
+    if (f === "all" || f === "tf") {
+      DATA.b6.tfGroups.forEach((group) => {
+        const preview = contentEl.querySelector(`[data-transcript-preview="${group.id}"]`);
+        loadOriginalTranscript(group, preview);
+      });
+    }
   }
 
   function gradeTextAnswers(key, answers) {
@@ -619,34 +651,14 @@
     return null;
   }
 
-  function gradeTfAnswer(key, expected) {
-    const raw = (state.textInputs[key] || "").trim();
-    if (!raw) {
-      state.textGraded[key] = { warn: "Vui lòng điền T hoặc F trước khi chấm!" };
-      return key;
-    }
-    const norm = raw.toUpperCase();
-    const mapped = norm === "TRUE" ? "T" : norm === "FALSE" ? "F" : norm;
-    if (mapped !== "T" && mapped !== "F") {
-      state.textGraded[key] = { warn: "Chỉ nhập T (True) hoặc F (False) rồi bấm Chấm!" };
-      return key;
-    }
-    state.textGraded[key] = { ok: mapped === expected, user: mapped };
-    return null;
-  }
-
   function getActiveB6TextKeys() {
     const f = state.b6Filter;
     const list = [];
     if (f === "all" || f === "t4") {
-      DATA.b6.tf.forEach((x) => list.push(`b6_tf_${x.id}`));
       DATA.b6.blanks.forEach((x) => list.push(`b6_bl_${x.id}`));
     }
     if (f === "all" || f === "fill") {
       DATA.b6.fillTexts.forEach((t) => t.blanks.forEach((b) => list.push(`b6_${t.id}_${b.id}`)));
-    }
-    if (f === "all" || f === "tf") {
-      DATA.b6.tfGroups.forEach((g) => g.items.forEach((x) => list.push(`b6_${g.id}_${x.id}`)));
     }
     return list;
   }
@@ -655,10 +667,6 @@
     if (key.startsWith("b5_")) {
       const item = DATA.b5.find((x) => x.id === Number(key.slice(3)));
       return item ? gradeTextAnswers(key, item.answers) : null;
-    }
-    if (key.startsWith("b6_tf_")) {
-      const item = DATA.b6.tf.find((x) => x.id === Number(key.slice(6)));
-      return item ? gradeTfAnswer(key, item.ans) : null;
     }
     if (key.startsWith("b6_bl_")) {
       const item = DATA.b6.blanks.find((x) => x.id === Number(key.slice(6)));
@@ -669,13 +677,6 @@
       if (key.startsWith(prefix)) {
         const b = t.blanks.find((x) => x.id === Number(key.slice(prefix.length)));
         return b ? gradeTextAnswers(key, b.answers) : null;
-      }
-    }
-    for (const g of DATA.b6.tfGroups) {
-      const prefix = `b6_${g.id}_`;
-      if (key.startsWith(prefix)) {
-        const item = g.items.find((x) => x.id === Number(key.slice(prefix.length)));
-        return item ? gradeTfAnswer(key, item.ans) : null;
       }
     }
     return null;
@@ -700,6 +701,9 @@
   }
 
   function render() {
+    const passageScroll = new Map(
+      Array.from(contentEl.querySelectorAll("[data-passage-key]"), (pane) => [pane.dataset.passageKey, pane.scrollTop])
+    );
     tabsEl.querySelectorAll(".tab").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.tab === state.tab);
     });
@@ -711,6 +715,10 @@
     else if (state.tab === "b5") renderB5();
     else if (state.tab === "b6") renderB6();
 
+    contentEl.querySelectorAll("[data-passage-key]").forEach((pane) => {
+      const scrollTop = passageScroll.get(pane.dataset.passageKey);
+      if (scrollTop) pane.scrollTop = scrollTop;
+    });
     updateGlobalStats();
   }
 
@@ -744,11 +752,26 @@
     }
   });
 
+  contentEl.addEventListener("ratechange", (e) => {
+    if (e.target.id !== "b6-text4-audio") return;
+    state.b6AudioRate = e.target.playbackRate;
+    const slowAudio = state.b6AudioRate === SLOW_AUDIO_RATE;
+    const button = contentEl.querySelector("#b6-audio-slow");
+    button.classList.toggle("active", slowAudio);
+    button.setAttribute("aria-pressed", slowAudio);
+  }, true);
+
   contentEl.addEventListener("click", (e) => {
     const t = e.target;
 
+    if (t.id === "b6-audio-slow") {
+      const audio = contentEl.querySelector("#b6-text4-audio");
+      audio.playbackRate = audio.playbackRate === SLOW_AUDIO_RATE ? 1 : SLOW_AUDIO_RATE;
+      return;
+    }
+
     // Tap image to zoom (helpful on phone screens)
-    if (t.matches(".passage-img, .sign-img-wrap img")) {
+    if (t.matches(".sign-img-wrap img")) {
       const box = document.createElement("div");
       box.className = "img-lightbox";
       box.innerHTML = `<img src="${t.src}" alt="${escapeHtml(t.alt || "")}">`;
@@ -757,7 +780,7 @@
       return;
     }
 
-    // MCQ click (b1, b2, b3, b4)
+    // MCQ click
     const optBtn = t.closest("button[data-mcq-key]");
     if (optBtn) {
       const key = optBtn.dataset.mcqKey;
